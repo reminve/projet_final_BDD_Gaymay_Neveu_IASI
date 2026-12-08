@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: meteo_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meteo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-meteodb}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-meteo} -d ${POSTGRES_DB:-meteodb}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  batch:
+    build:
+      context: ./batch
+    container_name: meteo_batch
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meteo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-meteodb}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      OPEN_METEO_ARCHIVE_URL: ${OPEN_METEO_ARCHIVE_URL:-https://archive-api.open-meteo.com/v1/archive}
+      BATCH_DAYS: ${BATCH_DAYS:-30}
+      RAW_DATA_DIR: /app/data/raw
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  postgres_data:
