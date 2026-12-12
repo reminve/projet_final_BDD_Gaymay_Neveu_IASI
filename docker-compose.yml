@@ -131,5 +131,28 @@ services:
     restart: unless-stopped
     command: ["python", "-u", "consumer.py"]
 
+  dashboard:
+    build:
+      context: ./dashboard
+    container_name: meteo_dashboard
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      batch:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meteo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-meteodb}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    restart: unless-stopped
+
 volumes:
   postgres_data:

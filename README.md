@@ -84,9 +84,62 @@ Les 30 jours d'historique sont récupérés dynamiquement, puis enregistrés sou
   - **Doublons et reprise après panne** : PostgreSQL utilise la clé `(station_id, measured_at)` et `ON CONFLICT DO UPDATE`. L'auto-commit Kafka est désactivé ; l'offset n'est validé qu'après l'écriture PostgreSQL et la mise à jour Redis. Un crash avant le commit entraîne donc un rejeu, sans doublon PostgreSQL et avec une mise à jour Redis réapplicable. Le traitement fournit une garantie « au moins une fois », pas une transaction distribuée entre Kafka, PostgreSQL et Redis.
   - Redis conserve la mesure courante par station (`HSET`), les classements (`ZADD`) et les stations actives (`SADD`).
 
-### 5. Lancement et vérification Kafka
+### 5. Restitution (Streamlit)
 
-1. Copier `.env.example` vers `.env` et adapter les valeurs si nécessaire.
-2. Démarrer l'ensemble : `docker compose up --build`. Kafka crée les topics avant le producteur et le consommateur ; le producteur tourne en mode réel par défaut.
-3. Pour vérifier le flux sans appel réseau, définir `SIMULATION_MODE=true` dans `.env`, puis démarrer avec `docker compose up --build`. Le producteur rejoue le JSONL s'il est présent, sinon il publie des mesures synthétiques, puis s'arrête.
-4. Vérifier les logs avec `docker compose logs -f kafka-init producer consumer`, les topics avec `docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list`, et les tests de validation avec `docker compose run --rm --no-deps producer python -m unittest -v test_consumer`.
+Le tableau de bord (`dashboard/app.py`) présente deux vues :
+
+- **Historique** : filtre les dates, les stations et l'indicateur choisi ; les séries quotidiennes (`temp_min`, `temp_max`, `temp_mean`, pluie, neige ou vent) et le tableau détaillé sont lus dans PostgreSQL (`weather_daily`).
+- **Temps réel** : affiche les dernières températures, humidités et vitesses du vent par station, ainsi que les classements de température et de vent, lus directement dans Redis (`meteo:latest:*` et `meteo:ranking:*`).
+
+### 6. Lancement du projet depuis zéro
+
+Prérequis : Git et Docker Desktop avec Docker Compose, démarré.
+
+1. Cloner le dépôt et se placer à sa racine :
+
+   ```powershell
+   git clone https://github.com/reminve/projet_final_BDD_Gaymay_Neveu_IASI.git
+   cd projet_final_BDD_Gaymay_Neveu_IASI
+   ```
+
+2. Créer la configuration locale (ne pas remplacer un `.env` déjà configuré) :
+
+   ```powershell
+   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+   ```
+
+3. Démarrer l'ensemble de la plateforme :
+
+   ```powershell
+   docker compose up --build
+   ```
+
+   Compose démarre PostgreSQL, Kafka, Redis, initialise les tables et les topics, charge l'historique batch, puis lance le producteur, le consommateur et le dashboard. Le tableau de bord est disponible sur <http://localhost:8501> (port modifiable avec `DASHBOARD_PORT` dans `.env`).
+
+4. Dans le tableau de bord, choisir **Historique** pour explorer les données batch PostgreSQL, ou **Temps réel** pour consulter les valeurs et classements Redis alimentés par Kafka. Laisser tourner le producteur pour maintenir la vue temps réel à jour.
+
+Pour une démonstration sans appel à l'API temps réel, arrêter la stack, régler `SIMULATION_MODE=true` dans `.env`, puis relancer `docker compose up --build`. Le producteur rejoue alors les données brutes disponibles (ou des mesures synthétiques si le fichier brut manque).
+
+Commandes utiles :
+
+```powershell
+docker compose ps
+docker compose logs -f dashboard producer consumer
+docker compose down
+```
+
+Le volume PostgreSQL est conservé après `docker compose down`. Pour repartir avec une base vide, utiliser `docker compose down -v` ; cette commande supprime définitivement les données stockées dans le volume. Ne jamais versionner le vrai `.env` : `.env.example` est le modèle à adapter.
+
+### 7. Vérification Kafka
+
+Les topics sont créés par Compose avant le démarrage des applications. Pour examiner le flux, consulter `docker compose logs -f kafka-init producer consumer` et lister les topics avec :
+
+```powershell
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+```
+
+Le consommateur et le producteur ont également des tests de validation dans l'image `streaming` :
+
+```powershell
+docker compose run --rm --no-deps producer python -m unittest -v test_consumer
+```
