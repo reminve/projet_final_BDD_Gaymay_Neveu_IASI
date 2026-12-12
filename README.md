@@ -57,3 +57,36 @@ Les 30 jours d'historique sont récupérés dynamiquement, puis enregistrés sou
   - suppression des doublons sur `(station_id, day)`,
   - rejet dans `weather_rejects` (avec la raison) des valeurs manquantes, invalides ou négatives,
 - **Chargement (`batch/load.py`)** : chargement idempotent dans PostgreSQL (`INSERT ... ON CONFLICT (station_id, day) DO UPDATE`) et incrémental (reprise à la dernière date chargée `MAX(day)` par station).
+
+### 3. Modélisation (PostgreSQL, Redis, Kafka)
+
+- **Clé naturelle** :
+  - Historique (lots) : `(station_id, day)`
+  - Temps réel (flux) : `(station_id, measured_at)`
+- **Schéma PostgreSQL (`db/init.sql`)** :
+  - `stations (station_id PK, name, latitude, longitude)`
+  - `weather_daily (station_id FK, day, temp_min, temp_max, temp_mean, rain >= 0, snow >= 0, wind_speed >= 0, wind_dir, sunrise, sunset, daylight >= 0, sunshine >= 0, night >= 0, updated_at, PRIMARY KEY (station_id, day))`
+  - `weather_realtime (station_id FK, measured_at, temperature BETWEEN -90 AND 60, humidity BETWEEN 0 AND 100, wind_speed >= 0, updated_at, PRIMARY KEY (station_id, measured_at))`
+  - `weather_rejects (id PK, source, station_id, raw_date, reason, payload JSONB, rejected_at)`
+- **Structures Redis** :
+  - `HSET meteo:latest:<station_id>` : dernière mesure connue par station (`temperature`, `humidity`, `wind_speed`, `measured_at`, `updated_at`).
+  - `ZADD meteo:ranking:temp` et `ZADD meteo:ranking:wind` : classements temps réel des stations par température et vitesse du vent.
+  - `SADD meteo:stations` : ensemble des stations actives.
+- **Clé Kafka** : `station_id` (ex. `paris`), afin de garantir l'ordre chronologique des mesures par station au sein d'une même partition.
+
+### 4. Flux quasi temps réel (`streaming/`)
+
+- **Initialisation Kafka** : le service `kafka-init` crée les topics de mesures et de rejets avant le démarrage des applications, avec 7 partitions par défaut (configurable avec `KAFKA_TOPIC_PARTITIONS`) et une réplication adaptée au broker unique. Un topic déjà existant n'est pas recréé ni redécoupé, afin de ne pas modifier la répartition des clés et compromettre l'ordre des messages.
+- **Producteur (`streaming/producer.py`)** : interroge Open-Meteo (`/v1/forecast`) à intervalle régulier (`POLL_INTERVAL_SECONDS`), avec timeout de 10 s et retries exponentiels sur erreurs `429` et `5xx`. Kafka utilise `acks=all` et la production idempotente ; les erreurs de livraison sont signalées. Un mode `--simulation` (ou `SIMULATION_MODE=true`) rejoue `data/raw/open_meteo_raw.jsonl` sans appeler l'API ni attendre entre les messages. Si le fichier n'existe pas, il publie un jeu synthétique pour permettre un essai sans réseau.
+- **Ordre Kafka** : la clé est `station_id` ; toutes les mesures d'une station restent dans la même partition, ce qui conserve leur ordre de publication.
+- **Consommateur (`streaming/consumer.py`)** :
+  - Valide la structure, les dates ISO 8601 avec fuseau et les bornes/types numériques ; les messages invalides vont dans `meteo-rejets`. Leur offset n'est validé qu'après confirmation de livraison du rejet.
+  - **Doublons et reprise après panne** : PostgreSQL utilise la clé `(station_id, measured_at)` et `ON CONFLICT DO UPDATE`. L'auto-commit Kafka est désactivé ; l'offset n'est validé qu'après l'écriture PostgreSQL et la mise à jour Redis. Un crash avant le commit entraîne donc un rejeu, sans doublon PostgreSQL et avec une mise à jour Redis réapplicable. Le traitement fournit une garantie « au moins une fois », pas une transaction distribuée entre Kafka, PostgreSQL et Redis.
+  - Redis conserve la mesure courante par station (`HSET`), les classements (`ZADD`) et les stations actives (`SADD`).
+
+### 5. Lancement et vérification Kafka
+
+1. Copier `.env.example` vers `.env` et adapter les valeurs si nécessaire.
+2. Démarrer l'ensemble : `docker compose up --build`. Kafka crée les topics avant le producteur et le consommateur ; le producteur tourne en mode réel par défaut.
+3. Pour vérifier le flux sans appel réseau, définir `SIMULATION_MODE=true` dans `.env`, puis démarrer avec `docker compose up --build`. Le producteur rejoue le JSONL s'il est présent, sinon il publie des mesures synthétiques, puis s'arrête.
+4. Vérifier les logs avec `docker compose logs -f kafka-init producer consumer`, les topics avec `docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list`, et les tests de validation avec `docker compose run --rm --no-deps producer python -m unittest -v test_consumer`.

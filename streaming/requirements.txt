@@ -1,0 +1,5 @@
+confluent-kafka==2.16.2
+psycopg2-binary==2.9.13
+redis==8.2.0
+requests==2.34.2
+python-dotenv==1.2.4
