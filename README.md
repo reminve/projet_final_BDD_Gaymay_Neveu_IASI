@@ -64,10 +64,58 @@ Les 30 jours d'historique sont récupérés dynamiquement, puis enregistrés sou
   - Historique (lots) : `(station_id, day)`
   - Temps réel (flux) : `(station_id, measured_at)`
 - **Schéma PostgreSQL (`db/init.sql`)** :
-  - `stations (station_id PK, name, latitude, longitude)`
-  - `weather_daily (station_id FK, day, temp_min, temp_max, temp_mean, rain >= 0, snow >= 0, wind_speed >= 0, wind_dir, sunrise, sunset, daylight >= 0, sunshine >= 0, night >= 0, updated_at, PRIMARY KEY (station_id, day))`
-  - `weather_realtime (station_id FK, measured_at, temperature BETWEEN -90 AND 60, humidity BETWEEN 0 AND 100, wind_speed >= 0, updated_at, PRIMARY KEY (station_id, measured_at))`
-  - `weather_rejects (id PK, source, station_id, raw_date, reason, payload JSONB, rejected_at)`
+
+```sql
+CREATE TABLE IF NOT EXISTS stations (
+    station_id TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    latitude   DOUBLE PRECISION NOT NULL,
+    longitude  DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weather_daily (
+    station_id  TEXT NOT NULL REFERENCES stations(station_id),
+    day         DATE NOT NULL,
+    temp_min    DOUBLE PRECISION NOT NULL,
+    temp_max    DOUBLE PRECISION NOT NULL,
+    temp_mean   DOUBLE PRECISION NOT NULL,
+    rain        DOUBLE PRECISION NOT NULL CHECK (rain >= 0),
+    snow        DOUBLE PRECISION NOT NULL CHECK (snow >= 0),
+    wind_speed  DOUBLE PRECISION NOT NULL CHECK (wind_speed >= 0),
+    wind_dir    DOUBLE PRECISION,
+    sunrise     TIMESTAMPTZ NOT NULL,
+    sunset      TIMESTAMPTZ NOT NULL,
+    daylight    DOUBLE PRECISION NOT NULL CHECK (daylight >= 0),
+    sunshine    DOUBLE PRECISION NOT NULL CHECK (sunshine >= 0),
+    night       DOUBLE PRECISION NOT NULL CHECK (night >= 0),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (station_id, day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_weather_daily_day ON weather_daily (day DESC);
+
+CREATE TABLE IF NOT EXISTS weather_rejects (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source      TEXT NOT NULL,
+    station_id  TEXT,
+    raw_date    TEXT,
+    reason      TEXT NOT NULL,
+    payload     JSONB NOT NULL,
+    rejected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS weather_realtime (
+    station_id  TEXT NOT NULL REFERENCES stations(station_id),
+    measured_at TIMESTAMPTZ NOT NULL,
+    temperature DOUBLE PRECISION NOT NULL CHECK (temperature BETWEEN -90 AND 60),
+    humidity    DOUBLE PRECISION NOT NULL CHECK (humidity BETWEEN 0 AND 100),
+    wind_speed  DOUBLE PRECISION NOT NULL CHECK (wind_speed >= 0),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (station_id, measured_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_weather_realtime_measured_at ON weather_realtime (measured_at DESC);
+```
 - **Structures Redis** :
   - `HSET meteo:latest:<station_id>` : dernière mesure connue par station (`temperature`, `humidity`, `wind_speed`, `measured_at`, `updated_at`).
   - `ZADD meteo:ranking:temp` et `ZADD meteo:ranking:wind` : classements temps réel des stations par température et vitesse du vent.
@@ -118,7 +166,7 @@ Prérequis : Git et Docker Desktop avec Docker Compose, démarré.
 
 4. Dans le tableau de bord, choisir **Historique** pour explorer les données batch PostgreSQL, ou **Temps réel** pour consulter les valeurs et classements Redis alimentés par Kafka. Laisser tourner le producteur pour maintenir la vue temps réel à jour.
 
-Pour une démonstration sans appel à l'API temps réel, arrêter la stack, régler `SIMULATION_MODE=true` dans `.env`, puis relancer `docker compose up --build`. Le producteur rejoue alors les données brutes disponibles (ou des mesures synthétiques si le fichier brut manque).
+Pour une démonstration sans réseau, arrêter la stack, régler `SIMULATION_MODE=true` dans `.env`, puis relancer `docker compose up --build`. Le lot (`batch`) recharge alors depuis `data/raw/open_meteo_raw.jsonl` s'il est présent (ou s'arrête proprement sans erreur) et le producteur rejoue la couche brute (ou des mesures synthétiques si le fichier brut manque).
 
 Commandes utiles :
 
@@ -143,3 +191,19 @@ Le consommateur et le producteur ont également des tests de validation dans l'i
 ```powershell
 docker compose run --rm --no-deps producer python -m unittest -v test_consumer
 ```
+
+Pour vérifier le routage d'un message invalide vers le topic `meteo-rejets` :
+
+```powershell
+'{"station_id":"paris","measured_at":"invalide","temperature":999}' | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic meteo-mesures
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic meteo-rejets --from-beginning --max-messages 1
+```
+
+### 8. Répartition du travail
+
+- **Matthieu GAYMAY** : cadrage et choix de l'API Open-Meteo, socle Docker / PostgreSQL (`db/init.sql`, `docker-compose.yml`), traitement par lots historique (`batch/` : extraction JSON Lines, nettoyage, chargement idempotent/incrémental et table de rejets), mise à jour du `README.md`.
+- **Rémi NEVEU** : initialisation du dépôt et configuration (`.env.example`), pipeline temps réel Kafka & Redis (`streaming/` : producteur, consommateur idempotent, topic de rejets, mode `--simulation`, tests unitaires `test_consumer.py`), tableau de bord Streamlit (`dashboard/`), documentation de lancement.
+
+### 9. Utilisation d'outils d'IA
+
+Nous avons utilisé l'IA comme aide à la rédaction du cadrage et de la documentation (`README.md`), à la mise en forme du frontend Streamlit (`dashboard/app.py`), au nettoyage/simplification du code Python et à la vérification de la configuration Docker. L'ensemble du code a été relu, adapté et validé par le binôme.

@@ -9,3 +9,4 @@ STATIONS = [
 ]
 
 STATION_IDS = {s["station_id"] for s in STATIONS}
+STATION_NAMES = {s["station_id"]: s["name"] for s in STATIONS}

@@ -32,6 +32,7 @@ services:
       POSTGRES_PORT: 5432
       OPEN_METEO_ARCHIVE_URL: ${OPEN_METEO_ARCHIVE_URL:-https://archive-api.open-meteo.com/v1/archive}
       BATCH_DAYS: ${BATCH_DAYS:-30}
+      SIMULATION_MODE: ${SIMULATION_MODE:-false}
       RAW_DATA_DIR: /app/data/raw
     volumes:
       - ./data:/app/data
@@ -93,6 +94,8 @@ services:
     container_name: meteo_producer
     depends_on:
       kafka-init:
+        condition: service_completed_successfully
+      batch:
         condition: service_completed_successfully
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092

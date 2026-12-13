@@ -12,7 +12,7 @@ import requests
 from confluent_kafka import Producer
 from dotenv import load_dotenv
 
-from stations import STATIONS
+from stations import STATION_NAMES, STATIONS
 
 load_dotenv()
 
@@ -90,7 +90,7 @@ def iter_simulation_records():
                 for i, day in enumerate(times):
                     yield {
                         "station_id": rec["station_id"],
-                        "name": rec.get("name", rec["station_id"]),
+                        "name": rec.get("name") or STATION_NAMES.get(rec["station_id"], rec["station_id"]),
                         "measured_at": f"{day}T12:00:00Z",
                         "temperature": temps[i] if i < len(temps) else 15.0,
                         "humidity": 65,

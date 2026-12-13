@@ -28,6 +28,15 @@ STATION_COLORS = {
     "Strasbourg": "#bd82cf",
     "Toulouse": "#e56b79",
 }
+STATION_COORDS = {
+    "paris": (48.8566, 2.3522),
+    "lille": (50.6339, 3.0551),
+    "clermont_ferrand": (45.7797, 3.0868),
+    "marseille": (43.2970, 5.3811),
+    "brest": (48.3903, -4.4863),
+    "strasbourg": (48.5839, 7.7455),
+    "toulouse": (43.6043, 1.4437),
+}
 TEMPERATURE_SCALE = ["#5574c5", "#71b5c5", "#9dca9a", "#e5c363", "#e77855"]
 WIND_SCALE = ["#b8e3f0", "#5ba2bb", "#225e79"]
 
@@ -154,7 +163,7 @@ def load_history(start_day, end_day, station_ids):
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT s.name, d.day, d.temp_min, d.temp_max, d.temp_mean,
+                SELECT s.name, s.latitude, s.longitude, d.day, d.temp_min, d.temp_max, d.temp_mean,
                        d.rain, d.snow, d.wind_speed, d.wind_dir,
                        d.daylight, d.sunshine, d.night
                 FROM weather_daily AS d
@@ -208,6 +217,48 @@ def load_redis_snapshot():
         current["measured_at"] = pd.to_datetime(current["measured_at"], utc=True, errors="coerce")
         current["updated_at"] = pd.to_datetime(current["updated_at"], utc=True, errors="coerce")
     return current, temperature_ranking, wind_ranking
+
+
+def build_france_map(df, color_col, color_label, color_scale, hover_data, text_col):
+    fig = px.scatter_geo(
+        df,
+        lat="latitude",
+        lon="longitude",
+        color=color_col,
+        text=text_col,
+        hover_name="name",
+        hover_data=hover_data,
+        color_continuous_scale=color_scale,
+        labels={color_col: color_label},
+    )
+    fig.update_traces(
+        marker={"size": 15, "line": {"width": 1.5, "color": "#ffffff"}},
+        textposition="top center",
+        textfont={"size": 11, "color": "#f2f2f2"},
+    )
+    fig.update_geos(
+        resolution=50,
+        scope="europe",
+        showcountries=True,
+        countrycolor="#444444",
+        showcoastlines=True,
+        coastlinecolor="#555555",
+        showland=True,
+        landcolor="#141414",
+        showocean=True,
+        oceancolor="#050505",
+        bgcolor="rgba(0,0,0,0)",
+        lataxis_range=[41.2, 51.8],
+        lonaxis_range=[-5.6, 9.8],
+    )
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        margin={"l": 0, "r": 0, "t": 12, "b": 0},
+        height=400,
+        coloraxis_colorbar={"title": color_label, "thickness": 12},
+    )
+    return fig
 
 
 def show_hero(section):
@@ -320,9 +371,80 @@ def show_history():
     chart.update_yaxes(gridcolor="#303030", zeroline=False)
     st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
 
+    map_col, sun_col = st.columns([1.15, 1])
+
+    station_summary = (
+        data.groupby(["name", "latitude", "longitude"], as_index=False)
+        .agg(
+            metric_avg=(column, "mean"),
+            rain_total=("rain", "sum"),
+            sunshine_h=("sunshine", lambda s: s.mean() / 3600.0),
+            daylight_h=("daylight", lambda s: s.mean() / 3600.0),
+            night_h=("night", lambda s: s.mean() / 3600.0),
+        )
+    )
+    station_summary["label"] = station_summary.apply(
+        lambda r: f"{r['name']} · {r['metric_avg']:.1f} {unit}", axis=1
+    )
+    map_scale = WIND_SCALE if column in ("rain", "snow", "wind_speed") else TEMPERATURE_SCALE
+    hist_map = build_france_map(
+        station_summary,
+        color_col="metric_avg",
+        color_label=f"{metric_label} ({unit})",
+        color_scale=map_scale,
+        hover_data={
+            "latitude": False,
+            "longitude": False,
+            "label": False,
+            "metric_avg": ":.1f",
+            "rain_total": ":.1f",
+        },
+        text_col="label",
+    )
+    map_col.markdown("#### Carte de France (moyenne sur la période)")
+    map_col.plotly_chart(hist_map, width="stretch", config={"displayModeBar": False})
+
+    station_summary["Jour couvert"] = (
+        station_summary["daylight_h"] - station_summary["sunshine_h"]
+    ).clip(lower=0)
+    sun_long = station_summary.rename(
+        columns={"sunshine_h": "Ensoleillement", "night_h": "Nuit"}
+    ).melt(
+        id_vars="name",
+        value_vars=["Ensoleillement", "Jour couvert", "Nuit"],
+        var_name="Phase",
+        value_name="Heures",
+    )
+    sun_chart = px.bar(
+        sun_long,
+        x="name",
+        y="Heures",
+        color="Phase",
+        barmode="stack",
+        color_discrete_map={
+            "Ensoleillement": "#e6bf58",
+            "Jour couvert": "#4f5d75",
+            "Nuit": "#1f2d4d",
+        },
+        labels={"name": "", "Heures": "Heures / jour"},
+    )
+    sun_chart.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#050505",
+        height=400,
+        margin={"l": 8, "r": 8, "t": 20, "b": 8},
+        legend={"orientation": "h", "y": 1.12, "x": 0, "title": ""},
+    )
+    sun_chart.update_yaxes(gridcolor="#303030", range=[0, 24])
+    sun_col.markdown("#### Ensoleillement et nuit (moyenne quotidienne)")
+    sun_col.plotly_chart(sun_chart, width="stretch", config={"displayModeBar": False})
+
     with st.expander("Parcourir les observations"):
         st.dataframe(
-            data.sort_values(["day", "name"], ascending=[False, True]),
+            data.drop(columns=["latitude", "longitude"]).sort_values(
+                ["day", "name"], ascending=[False, True]
+            ),
             width="stretch",
             hide_index=True,
             column_config={
@@ -358,8 +480,8 @@ def show_realtime():
         st.info("Redis ne contient pas encore de mesures. Démarrez le flux Kafka pour alimenter cette vue.")
         return
 
-    temperature_top = temperatures[0] if temperatures else None
     wind_top = winds[0] if winds else None
+    station_names_map = data.set_index("station_id")["name"].to_dict()
     cards = st.columns(4)
     cards[0].metric("Stations actives", len(data))
     cards[1].metric("Température moyenne", f"{data['temperature'].mean():.1f} °C")
@@ -369,8 +491,71 @@ def show_realtime():
     )
     cards[3].metric(
         "Vent le plus fort",
-        f"{wind_top[0]} · {wind_top[1]:.1f} km/h" if wind_top else "—",
+        f"{station_names_map.get(wind_top[0], wind_top[0])} · {wind_top[1]:.1f} km/h" if wind_top else "—",
     )
+
+    map_df = data.copy()
+    map_df["latitude"] = map_df["station_id"].map(lambda sid: STATION_COORDS.get(sid, (None, None))[0])
+    map_df["longitude"] = map_df["station_id"].map(lambda sid: STATION_COORDS.get(sid, (None, None))[1])
+    map_df = map_df.dropna(subset=["latitude", "longitude"])
+    if not map_df.empty:
+        map_df["label"] = map_df.apply(
+            lambda r: f"{r['name']} · {r['temperature']:.1f} °C", axis=1
+        )
+        rt_map_col, rt_scatter_col = st.columns([1.25, 1])
+
+        rt_map = build_france_map(
+            map_df,
+            color_col="temperature",
+            color_label="Temp. (°C)",
+            color_scale=TEMPERATURE_SCALE,
+            hover_data={
+                "latitude": False,
+                "longitude": False,
+                "label": False,
+                "temperature": ":.1f",
+                "humidity": ":.0f",
+                "wind_speed": ":.1f",
+            },
+            text_col="label",
+        )
+        rt_map_col.markdown("#### Carte des stations en direct")
+        rt_map_col.plotly_chart(rt_map, width="stretch", config={"displayModeBar": False})
+
+        scatter_df = data.dropna(subset=["temperature", "humidity", "wind_speed"]).copy()
+        scatter_df["bubble_size"] = scatter_df["wind_speed"].clip(lower=1.0)
+        rt_scatter = px.scatter(
+            scatter_df,
+            x="humidity",
+            y="temperature",
+            size="bubble_size",
+            color="name",
+            text="name",
+            color_discrete_map=STATION_COLORS,
+            hover_data={"bubble_size": False, "wind_speed": ":.1f"},
+            labels={
+                "humidity": "Humidité (%)",
+                "temperature": "Température (°C)",
+                "wind_speed": "Vent (km/h)",
+                "name": "Station",
+            },
+        )
+        rt_scatter.update_traces(
+            textposition="top center",
+            textfont={"size": 11, "color": "#f2f2f2"},
+        )
+        rt_scatter.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="#050505",
+            height=400,
+            showlegend=False,
+            margin={"l": 8, "r": 8, "t": 20, "b": 8},
+        )
+        rt_scatter.update_xaxes(gridcolor="#303030")
+        rt_scatter.update_yaxes(gridcolor="#303030")
+        rt_scatter_col.markdown("#### Température vs Humidité (taille = vent)")
+        rt_scatter_col.plotly_chart(rt_scatter, width="stretch", config={"displayModeBar": False})
 
     left, right = st.columns(2)
     if temperatures:
