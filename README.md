@@ -201,8 +201,8 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 
 ### 8. Répartition du travail
 
-- **Matthieu GAYMAY** : cadrage et choix de l'API Open-Meteo, socle Docker / PostgreSQL (`db/init.sql`, `docker-compose.yml`), traitement par lots historique (`batch/` : extraction JSON Lines, nettoyage, chargement idempotent/incrémental et table de rejets), mise à jour du `README.md`.
-- **Rémi NEVEU** : initialisation du dépôt et configuration (`.env.example`), pipeline temps réel Kafka & Redis (`streaming/` : producteur, consommateur idempotent, topic de rejets, mode `--simulation`, tests unitaires `test_consumer.py`), tableau de bord Streamlit (`dashboard/`), documentation de lancement.
+- **Matthieu GAYMAY** : cadrage et choix de l'API Open-Meteo, socle Docker / PostgreSQL (`db/init.sql`, `docker-compose.yml`), traitement par lots historique (`batch/` : extraction JSON Lines, nettoyage, chargement idempotent/incrémental, table de rejets et mode simulation hors-ligne), enrichissement des visualisations Streamlit (cartes de France, ensoleillement/nuit, température vs humidité), refactoring général du code et finalisation du `README.md`.
+- **Rémi NEVEU** : initialisation du dépôt et configuration (`.env.example`), pipeline temps réel Kafka & Redis (`streaming/` : topics, producteur, consommateur idempotent, topic de rejets, mode `--simulation`, tests unitaires `test_consumer.py`), création du tableau de bord Streamlit (`dashboard/`) et documentation de lancement.
 
 ### 9. Utilisation d'outils d'IA
 
